@@ -8,6 +8,7 @@ import { PluginState } from './interfaces/plugin.interface.js';
 
 import { CapabilityBroker } from './security/capability.broker.js';
 import { MetricsCollector } from './metrics/metrics.collector.js';
+import { StranglerRouter } from './router/strangler.router.js';
 
 // Simple manual env loading for local dev if not running in Docker
 if (fs.existsSync('.env')) {
@@ -29,10 +30,12 @@ app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
 const PLUGIN_DIR = process.env.PLUGIN_DIR || './plugins';
+const STRANGLER_CONFIG_PATH = process.env.STRANGLER_CONFIG_PATH || './strangler-config.json';
 
 export const stateManager = new PluginStateManager();
 export const capabilityBroker = new CapabilityBroker(stateManager);
 export const metricsCollector = new MetricsCollector();
+export const stranglerRouter = new StranglerRouter(STRANGLER_CONFIG_PATH, stateManager);
 
 export const pluginManager = new PluginManager(
   stateManager,
@@ -114,19 +117,29 @@ app.post('/runtime/execute/:pluginName', async (req, res) => {
   const { pluginName } = req.params;
   const payload = req.body;
 
-  // Resolve to the latest loaded version of this plugin
-  const latestVersion = stateManager.getLatestVersion(pluginName);
-  if (!latestVersion) {
-    res.status(404).json({ error: `Plugin "${pluginName}" not found or not loaded.` });
-    return;
-  }
-
   try {
-    const result = await pluginManager.executePlugin(pluginName, latestVersion, payload);
+    // Route traffic using Strangler Router
+    const targetVersion = stranglerRouter.route(pluginName);
+    
+    // Execute on target version
+    const result = await pluginManager.executePlugin(pluginName, targetVersion, payload);
+    
+    // Increment invocation count
+    stranglerRouter.incrementInvocation(pluginName, targetVersion);
+    
     res.json({ result });
   } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Execution failed' });
+    if (err.message && err.message.includes('No active versions')) {
+      res.status(404).json({ error: err.message });
+    } else {
+      res.status(500).json({ error: err.message || 'Execution failed' });
+    }
   }
+});
+
+// Endpoint: GET /runtime/control
+app.get('/runtime/control', (req, res) => {
+  res.json(stranglerRouter.getInvocations());
 });
 
 const server = app.listen(PORT, () => {
@@ -136,6 +149,7 @@ const server = app.listen(PORT, () => {
 // Handle graceful shutdown
 process.on('SIGTERM', async () => {
   pluginManager.stopPolling();
+  stranglerRouter.close();
   await loader.stop();
   for (const p of stateManager.list()) {
     await pluginManager.stopPlugin(p.name, p.version);
