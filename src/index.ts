@@ -6,6 +6,8 @@ import { PluginLoader } from './loader/plugin.loader.js';
 import { PluginManager } from './manager/plugin.manager.js';
 import { PluginState } from './interfaces/plugin.interface.js';
 
+import { CapabilityBroker } from './security/capability.broker.js';
+
 // Simple manual env loading for local dev if not running in Docker
 if (fs.existsSync('.env')) {
   const envContent = fs.readFileSync('.env', 'utf8');
@@ -28,22 +30,14 @@ const PORT = process.env.PORT || 3000;
 const PLUGIN_DIR = process.env.PLUGIN_DIR || './plugins';
 
 export const stateManager = new PluginStateManager();
+export const capabilityBroker = new CapabilityBroker(stateManager);
 
-// Placeholder CapabilityBroker for Phase 3
-const placeholderCapabilityBroker = async (
-  message: any,
-  name: string,
-  version: string,
-  worker: any
-) => {
-  worker.postMessage({
-    type: 'CAPABILITY_RESPONSE',
-    correlationId: message.correlationId,
-    error: 'Capabilities are not yet implemented in Phase 3',
-  });
-};
-
-export const pluginManager = new PluginManager(stateManager, placeholderCapabilityBroker);
+export const pluginManager = new PluginManager(
+  stateManager,
+  async (message, name, version, worker) => {
+    await capabilityBroker.handleRequest(message, name, version, worker);
+  }
+);
 
 // Set up loader callbacks to boot/shutdown worker threads
 export const loader = new PluginLoader(
