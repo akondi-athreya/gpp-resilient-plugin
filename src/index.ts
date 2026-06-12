@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { PluginStateManager } from './state/state.manager.js';
 import { PluginLoader } from './loader/plugin.loader.js';
+import { PluginManager } from './manager/plugin.manager.js';
 import { PluginState } from './interfaces/plugin.interface.js';
 
 // Simple manual env loading for local dev if not running in Docker
@@ -28,15 +29,39 @@ const PLUGIN_DIR = process.env.PLUGIN_DIR || './plugins';
 
 export const stateManager = new PluginStateManager();
 
-// Set up loader callbacks
+// Placeholder CapabilityBroker for Phase 3
+const placeholderCapabilityBroker = async (
+  message: any,
+  name: string,
+  version: string,
+  worker: any
+) => {
+  worker.postMessage({
+    type: 'CAPABILITY_RESPONSE',
+    correlationId: message.correlationId,
+    error: 'Capabilities are not yet implemented in Phase 3',
+  });
+};
+
+export const pluginManager = new PluginManager(stateManager, placeholderCapabilityBroker);
+
+// Set up loader callbacks to boot/shutdown worker threads
 export const loader = new PluginLoader(
   PLUGIN_DIR,
   stateManager,
   async (manifest, dirPath) => {
-    // For Phase 2, we just transition to RUNNING immediately as a mock placeholder
-    stateManager.updateState(manifest.name, manifest.version, PluginState.RUNNING);
+    try {
+      await pluginManager.startPlugin(manifest.name, manifest.version);
+    } catch (err: any) {
+      console.error(`Failed to start plugin ${manifest.name}@${manifest.version}:`, err.message);
+    }
   },
   async (name, version) => {
+    try {
+      await pluginManager.stopPlugin(name, version);
+    } catch (err: any) {
+      console.error(`Failed to stop plugin ${name}@${version}:`, err.message);
+    }
     stateManager.remove(name, version);
   }
 );
@@ -59,6 +84,26 @@ app.get('/runtime/plugins', (req, res) => {
   res.json(list);
 });
 
+// Endpoint: POST /runtime/execute/:pluginName
+app.post('/runtime/execute/:pluginName', async (req, res) => {
+  const { pluginName } = req.params;
+  const payload = req.body;
+
+  // Resolve to the latest loaded version of this plugin
+  const latestVersion = stateManager.getLatestVersion(pluginName);
+  if (!latestVersion) {
+    res.status(404).json({ error: `Plugin "${pluginName}" not found or not loaded.` });
+    return;
+  }
+
+  try {
+    const result = await pluginManager.executePlugin(pluginName, latestVersion, payload);
+    res.json({ result });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Execution failed' });
+  }
+});
+
 const server = app.listen(PORT, () => {
   console.log(`Server is running on port ${PORT}`);
 });
@@ -66,6 +111,9 @@ const server = app.listen(PORT, () => {
 // Handle graceful shutdown
 process.on('SIGTERM', async () => {
   await loader.stop();
+  for (const p of stateManager.list()) {
+    await pluginManager.stopPlugin(p.name, p.version);
+  }
   server.close(() => {
     process.exit(0);
   });
