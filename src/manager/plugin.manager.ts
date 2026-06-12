@@ -3,6 +3,7 @@ import { fileURLToPath } from 'url';
 import path from 'path';
 import { PluginState } from '../interfaces/plugin.interface.js';
 import { PluginStateManager } from '../state/state.manager.js';
+import { MetricsCollector } from '../metrics/metrics.collector.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -12,6 +13,7 @@ export class PluginManager {
     string,
     { resolve: (res: any) => void; reject: (err: any) => void; pluginKey: string }
   >();
+  private pollInterval: NodeJS.Timeout | null = null;
 
   constructor(
     private stateManager: PluginStateManager,
@@ -20,8 +22,13 @@ export class PluginManager {
       pluginName: string,
       pluginVersion: string,
       worker: Worker
-    ) => Promise<void>
-  ) {}
+    ) => Promise<void>,
+    private metricsCollector?: MetricsCollector
+  ) {
+    if (this.metricsCollector) {
+      this.startPolling();
+    }
+  }
 
   /**
    * Spawns a new worker thread for a plugin and initializes it.
@@ -98,6 +105,14 @@ export class PluginManager {
               correlationId: message.correlationId,
               error: err.message || 'Capability execution error',
             });
+          }
+          return;
+        }
+
+        if (type === 'GET_METRICS_RESPONSE') {
+          const { metrics } = message;
+          if (this.metricsCollector) {
+            this.metricsCollector.updateMetrics(name, version, metrics);
           }
           return;
         }
@@ -215,6 +230,45 @@ export class PluginManager {
         console.error(`[RecoveryManager] Plugin ${pluginKey} crashed 3 times. Stopping automatic recovery.`);
         this.stateManager.updateState(name, version, PluginState.STOPPED);
       }
+    }
+  }
+
+  /**
+   * Triggers a query for memory and CPU usage from all active running plugin workers.
+   */
+  public pollMetrics(): void {
+    if (!this.metricsCollector) return;
+    for (const instance of this.stateManager.list()) {
+      if (instance.state === PluginState.RUNNING && instance.worker) {
+        const correlationId = 'poll-' + Math.random().toString(36).substring(2, 10);
+        instance.worker.postMessage({
+          type: 'GET_METRICS',
+          correlationId,
+        });
+      }
+    }
+  }
+
+  /**
+   * Starts periodic polling of memory and CPU stats from running worker threads.
+   */
+  private startPolling(): void {
+    this.pollInterval = setInterval(() => {
+      this.pollMetrics();
+    }, 5000);
+
+    if (this.pollInterval && typeof this.pollInterval.unref === 'function') {
+      this.pollInterval.unref();
+    }
+  }
+
+  /**
+   * Cleans up background polling timers.
+   */
+  public stopPolling(): void {
+    if (this.pollInterval) {
+      clearInterval(this.pollInterval);
+      this.pollInterval = null;
     }
   }
 }

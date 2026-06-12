@@ -7,6 +7,7 @@ import { PluginManager } from './manager/plugin.manager.js';
 import { PluginState } from './interfaces/plugin.interface.js';
 
 import { CapabilityBroker } from './security/capability.broker.js';
+import { MetricsCollector } from './metrics/metrics.collector.js';
 
 // Simple manual env loading for local dev if not running in Docker
 if (fs.existsSync('.env')) {
@@ -31,12 +32,14 @@ const PLUGIN_DIR = process.env.PLUGIN_DIR || './plugins';
 
 export const stateManager = new PluginStateManager();
 export const capabilityBroker = new CapabilityBroker(stateManager);
+export const metricsCollector = new MetricsCollector();
 
 export const pluginManager = new PluginManager(
   stateManager,
   async (message, name, version, worker) => {
     await capabilityBroker.handleRequest(message, name, version, worker);
-  }
+  },
+  metricsCollector
 );
 
 // Set up loader callbacks to boot/shutdown worker threads
@@ -78,6 +81,34 @@ app.get('/runtime/plugins', (req, res) => {
   res.json(list);
 });
 
+// Endpoint: GET /runtime/stats
+app.get('/runtime/stats', (req, res) => {
+  const list = stateManager.list().map((p) => {
+    const stats = metricsCollector.getMetrics(p.name, p.version);
+    
+    // Map internal PluginState to status string
+    let status = 'stopped';
+    if (p.state === PluginState.RUNNING) {
+      status = 'running';
+    } else if (p.state === PluginState.LOADING) {
+      status = 'loading';
+    } else if (p.state === PluginState.CRASHED) {
+      status = 'crashed';
+    } else if (p.state === PluginState.RESTARTING) {
+      status = 'restarting';
+    }
+
+    return {
+      name: p.name,
+      version: p.version,
+      status,
+      memoryUsage: stats.memoryUsage,
+      cpuUsage: stats.cpuUsage,
+    };
+  });
+  res.json({ plugins: list });
+});
+
 // Endpoint: POST /runtime/execute/:pluginName
 app.post('/runtime/execute/:pluginName', async (req, res) => {
   const { pluginName } = req.params;
@@ -104,6 +135,7 @@ const server = app.listen(PORT, () => {
 
 // Handle graceful shutdown
 process.on('SIGTERM', async () => {
+  pluginManager.stopPolling();
   await loader.stop();
   for (const p of stateManager.list()) {
     await pluginManager.stopPlugin(p.name, p.version);

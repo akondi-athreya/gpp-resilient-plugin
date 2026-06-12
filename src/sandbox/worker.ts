@@ -108,6 +108,27 @@ parentPort.on('message', async (message: any) => {
       return;
     }
 
+    if (type === 'GET_METRICS') {
+      const mem = process.memoryUsage();
+      const cpu = process.cpuUsage();
+      parentPort!.postMessage({
+        type: 'GET_METRICS_RESPONSE',
+        correlationId,
+        metrics: {
+          memoryUsage: {
+            rss: mem.rss,
+            heapTotal: mem.heapTotal,
+            heapUsed: mem.heapUsed,
+          },
+          cpuUsage: {
+            user: cpu.user,
+            system: cpu.system,
+          },
+        },
+      });
+      return;
+    }
+
     if (type === 'CAPABILITY_RESPONSE') {
       const { error, data, correlationId: responseId } = message;
       const cb = pendingCallbacks.get(responseId);
