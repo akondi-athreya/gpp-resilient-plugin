@@ -1,0 +1,9 @@
+{
+  "name": "math-utils",
+  "version": "1.0.0",
+  "entry": "index.ts",
+  "permissions": [
+    "fs:read:./plugins/math-utils-1.0.0/data",
+    "net:request:https://api.github.com"
+  ]
+}
